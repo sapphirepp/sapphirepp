@@ -186,6 +186,7 @@ namespace sapinternal
       std::vector<types::global_dof_index> local_dof_indices;
       std::vector<types::global_dof_index> local_dof_indices_neighbor;
       std::vector<CopyDataFace>            face_data;
+      double                               min_dt;
 
       template <typename Iterator>
       void
@@ -196,6 +197,8 @@ namespace sapinternal
 
         local_dof_indices.resize(dofs_per_cell);
         cell->get_dof_indices(local_dof_indices);
+
+        min_dt = std::numeric_limits<double>::max();
       }
     };
   } // namespace VFPSolverImplementation
@@ -814,6 +817,7 @@ template <unsigned int dim>
 void
 sapphirepp::VFP::VFPSolver<dim>::assemble_dg_matrix(const double time)
 {
+  const bool         compute_cfl = true;
   TimerOutput::Scope timer_section(timer, "VFP - DG matrix");
   /*
     What kind of loops are there ?
@@ -850,6 +854,9 @@ sapphirepp::VFP::VFPSolver<dim>::assemble_dg_matrix(const double time)
   ParticleVelocity<dim_ps, logarithmic_p> particle_velocity(
     vfp_parameters.mass);
   ParticleGamma<dim_ps, logarithmic_p> particle_gamma(vfp_parameters.mass);
+
+  if (compute_cfl)
+    global_dt_cfl = std::numeric_limits<double>::max();
 
   // I do not no the meaning of the following "const" specifier
   const auto cell_worker = [&](const Iterator      &cell,
@@ -896,6 +903,37 @@ sapphirepp::VFP::VFPSolver<dim>::assemble_dg_matrix(const double time)
 
     std::vector<double> particle_gammas(q_points.size());
     particle_gamma.value_list(q_points, particle_gammas);
+
+    if (compute_cfl)
+      {
+        // Maximum eigenvalues
+        /** @todo Maybe absorb into ScratchData */
+        std::vector<double> max_eigenvalues_x(q_points.size(), 0.);
+        std::vector<double> max_eigenvalues_p(q_points.size(), 0.);
+        numerical_flux.compute_max_eigenvalues(q_points,
+                                               max_eigenvalues_x,
+                                               max_eigenvalues_p);
+        const double max_eigenvalue_x =
+          *std::ranges::max_element(max_eigenvalues_x.begin(),
+                                    max_eigenvalues_x.end());
+        const double max_eigenvalue_p =
+          *std::ranges::max_element(max_eigenvalues_p.begin(),
+                                    max_eigenvalues_p.end());
+        const double dx = cell->minimum_vertex_distance();
+        const double dp = cell->minimum_vertex_distance();
+
+        if constexpr ((vfp_flags & VFPFlags::spatial_advection) !=
+                      VFPFlags::none)
+          copy_data.min_dt =
+            std::min(copy_data.min_dt,
+                     vfp_parameters.courant_number * dx /
+                       ((2. * fe.degree + 1.) * max_eigenvalue_x));
+        if constexpr (momentum)
+          copy_data.min_dt =
+            std::min(copy_data.min_dt,
+                     vfp_parameters.courant_number * dp /
+                       ((2. * fe.degree + 1.) * max_eigenvalue_p));
+      }
 
     // Dimensionless prefactor used for the radiation reaction term
     const double radiation_reaction_coeff =
@@ -2287,6 +2325,8 @@ sapphirepp::VFP::VFPSolver<dim>::assemble_dg_matrix(const double time)
                             cdf.cell_dg_matrix_22(i, j));
             }
       }
+    if (compute_cfl)
+      global_dt_cfl = std::min(global_dt_cfl, c.min_dt);
   };
 
   ScratchData<dim_ps> scratch_data(mapping, fe, quadrature, quadrature_face);
@@ -2307,6 +2347,13 @@ sapphirepp::VFP::VFPSolver<dim>::assemble_dg_matrix(const double time)
                         face_worker);
   dg_matrix.compress(VectorOperation::add);
   locally_owned_current_bc.compress(VectorOperation::add);
+  if (compute_cfl)
+    {
+      global_dt_cfl = Utilities::MPI::min(global_dt_cfl, mpi_communicator);
+      saplog << "Maximum CFL time step: " << global_dt_cfl << std::endl;
+      Assert(global_dt_cfl > 0,
+             ExcMessage("The time step must be greater than 0."));
+    }
   saplog << "The DG matrix was assembled." << std::endl;
 }
 

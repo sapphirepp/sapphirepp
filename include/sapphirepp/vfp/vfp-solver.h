@@ -501,6 +501,8 @@ namespace sapphirepp
       double current_time;
       /** Current time step numer. */
       unsigned int current_time_step_number;
+      /** Global maximum CFL time step. */
+      double global_dt_cfl;
       /** @} */
 
       /** @{ */
