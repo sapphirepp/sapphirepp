@@ -36,6 +36,7 @@ subsection VFP
   subsection Time stepping
     set Final time     = 200.
     set Method         = ERK4
+    # dt_cfl = 0.0503195
     set Time step size = 0.02
   end
   subsection TransportOnly

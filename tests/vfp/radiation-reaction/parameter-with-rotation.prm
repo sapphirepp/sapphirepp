@@ -39,6 +39,7 @@ subsection VFP
   subsection Time stepping
     set Final time     = 0.2
     set Method         = CN
+    # dt_cfl = 0.276257
     set Time step size = 0.001
   end
 end

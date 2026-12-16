@@ -30,6 +30,7 @@ subsection VFP
   subsection Time stepping
     set Final time     = 2.
     set Method         = CN
+    # dt_cfl = 0.0838065
     set Time step size = 0.1
   end
   subsection Particle properties
