@@ -169,12 +169,19 @@ sapphirepp::VFP::VFPParameters<dim>::declare_parameters(ParameterHandler &prm)
                       "CN",
                       Patterns::Selection("FE|BE|CN|ERK4|LSERK4"),
                       "The time stepping method.");
+    prm.add_parameter("Courant number",
+                      courant_number,
+                      "Courant number/CFL number "
+                      "to infer time step from CFL condition.\n"
+                      "Set to zero to use 'Time step size'.",
+                      Patterns::Double(0));
     /** @todo Rename parameter to Maximum time step */
     prm.declare_entry("Time step size",
                       "1.0",
                       Patterns::Double(0),
                       "Maximum time step for the simulation "
-                      "in dimensionless units.");
+                      "in dimensionless units.\n"
+                      "Set to zero to infer time step from CFL condition.");
     prm.declare_entry("Final time",
                       "200",
                       Patterns::Double(0),

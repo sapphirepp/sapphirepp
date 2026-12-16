@@ -136,6 +136,8 @@ namespace sapphirepp
       /**  @{ */
       /** Time stepping method */
       TimeSteppingMethod time_stepping_method;
+      /** Courant number/CFL number to infer time step from CFL condition */
+      double courant_number = 0;
       /** Maximum time step size for the simulation in dimensionless units */
       double max_time_step;
       /** End time for the simulation in dimensionless units */
