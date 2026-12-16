@@ -136,8 +136,8 @@ namespace sapphirepp
       /**  @{ */
       /** Time stepping method */
       TimeSteppingMethod time_stepping_method;
-      /** Time step size for the simulation in dimensionless units */
-      double time_step;
+      /** Maximum time step size for the simulation in dimensionless units */
+      double max_time_step;
       /** End time for the simulation in dimensionless units */
       double final_time;
       /** Crank-Nicolson parameter \f$ \theta \f$ */

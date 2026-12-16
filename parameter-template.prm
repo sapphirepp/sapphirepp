@@ -105,7 +105,7 @@ subsection VFP
     # The time stepping method.
     set Method         = CN
 
-    # Time step for the simulation in dimensionless units.
+    # Maximum time step for the simulation in dimensionless units.
     set Time step size = 1.0
 
     # End time for the simulation in dimensionless units.

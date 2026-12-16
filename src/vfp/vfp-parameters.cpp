@@ -169,10 +169,12 @@ sapphirepp::VFP::VFPParameters<dim>::declare_parameters(ParameterHandler &prm)
                       "CN",
                       Patterns::Selection("FE|BE|CN|ERK4|LSERK4"),
                       "The time stepping method.");
+    /** @todo Rename parameter to Maximum time step */
     prm.declare_entry("Time step size",
                       "1.0",
                       Patterns::Double(0),
-                      "Time step for the simulation in dimensionless units.");
+                      "Maximum time step for the simulation "
+                      "in dimensionless units.");
     prm.declare_entry("Final time",
                       "200",
                       Patterns::Double(0),
@@ -430,7 +432,10 @@ sapphirepp::VFP::VFPParameters<dim>::parse_parameters(ParameterHandler &prm)
     else
       Assert(false, ExcNotImplemented());
 
-    time_step  = prm.get_double("Time step size");
+    max_time_step = prm.get_double("Time step size");
+    if (max_time_step == 0.)
+      max_time_step = std::numeric_limits<double>::max();
+
     final_time = prm.get_double("Final time");
   } // Time stepping
   prm.leave_subsection();

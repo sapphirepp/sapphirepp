@@ -453,7 +453,7 @@ sapphirepp::VFP::VFPSolver<dim>::run(const bool resume)
 
           const double max_time_step =
             std::min(vfp_parameters.final_time - current_time,
-                     vfp_parameters.time_step);
+                     vfp_parameters.max_time_step);
           do_time_step(max_time_step);
           save_next_checkpoint = true;
         }
