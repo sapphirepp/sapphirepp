@@ -614,22 +614,22 @@ namespace sapphirepp
        * @brief Calculate one time step with the theta method
        *
        * @param time Current time
-       * @param time_step Time step size
+       * @param max_time_step Time step size
        * @return double time_step_size used
        */
       double
-      theta_method(const double time, const double time_step);
+      theta_method(const double time, const double max_time_step);
 
       /**
        * @brief Calculate one time step with the fourth order explicit
        *        Runge-Kutta method
        *
        * @param time Current time
-       * @param time_step Time step size
+       * @param max_time_step Time step size
        * @return double time_step_size used
        */
       double
-      explicit_runge_kutta(const double time, const double time_step);
+      explicit_runge_kutta(const double time, const double max_time_step);
 
       /**
        * @brief Calculate one time step with the low-storage explicit
@@ -639,12 +639,12 @@ namespace sapphirepp
        * @todo Do not reassemble the DG matrix in the first stage of the ERK
        *
        * @param time Current time
-       * @param time_step Time step size
+       * @param max_time_step Time step size
        * @return double time_step_size used
        */
       double
       low_storage_explicit_runge_kutta(const double time,
-                                       const double time_step);
+                                       const double max_time_step);
       /** @} */
     };
 
@@ -684,7 +684,7 @@ sapphirepp::VFP::VFPSolver<dim>::do_time_step(const double max_time_step)
         AssertThrow(false, ExcNotImplemented());
     }
 
-  current_time += max_time_step;
+  current_time += time_step_size;
   current_time_step_number += 1;
   return time_step_size;
 }
