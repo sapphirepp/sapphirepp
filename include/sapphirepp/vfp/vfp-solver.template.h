@@ -923,20 +923,25 @@ sapphirepp::VFP::VFPSolver<dim>::assemble_dg_matrix(const double time,
         const double max_eigenvalue_p =
           *std::ranges::max_element(max_eigenvalues_p.begin(),
                                     max_eigenvalues_p.end());
-        const double dx = cell->minimum_vertex_distance();
-        const double dp = cell->minimum_vertex_distance();
-
         if constexpr ((vfp_flags & VFPFlags::spatial_advection) !=
                       VFPFlags::none)
-          copy_data.min_dt =
-            std::min(copy_data.min_dt,
-                     vfp_parameters.courant_number * dx /
-                       ((2. * fe.degree + 1.) * max_eigenvalue_x));
+          {
+            double dx = std::numeric_limits<double>::max();
+            for (unsigned int d = 0; d < dim_cs; ++d)
+              dx = std::min(dx, cell->extent_in_direction(d));
+            copy_data.min_dt =
+              std::min(copy_data.min_dt,
+                       vfp_parameters.courant_number * dx /
+                         ((2. * fe.degree + 1.) * max_eigenvalue_x));
+          }
         if constexpr (momentum)
-          copy_data.min_dt =
-            std::min(copy_data.min_dt,
-                     vfp_parameters.courant_number * dp /
-                       ((2. * fe.degree + 1.) * max_eigenvalue_p));
+          {
+            const double dp = cell->extent_in_direction(dim_ps - 1);
+            copy_data.min_dt =
+              std::min(copy_data.min_dt,
+                       vfp_parameters.courant_number * dp /
+                         ((2. * fe.degree + 1.) * max_eigenvalue_p));
+          }
       }
 
     // Dimensionless prefactor used for the radiation reaction term
