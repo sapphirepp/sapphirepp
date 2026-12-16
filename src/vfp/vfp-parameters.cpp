@@ -442,6 +442,11 @@ sapphirepp::VFP::VFPParameters<dim>::parse_parameters(ParameterHandler &prm)
     max_time_step = prm.get_double("Time step size");
     if (max_time_step == 0.)
       max_time_step = std::numeric_limits<double>::max();
+    if ((max_time_step == std::numeric_limits<double>::max()) &&
+        (courant_number == 0.))
+      saplog.print_warning(
+        "Neither 'Time step size' nor 'Courant number' is set. "
+        "The time step will only be limited by the 'Final time'.");
 
     final_time = prm.get_double("Final time");
   } // Time stepping
