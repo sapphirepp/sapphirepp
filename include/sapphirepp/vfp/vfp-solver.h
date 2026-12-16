@@ -601,9 +601,10 @@ namespace sapphirepp
        * Compute the @ref dg_matrix
        *
        * @param time Time of the current time step
+       * @param compute_cfl Compute @ref global_dt_cfl
        */
       void
-      assemble_dg_matrix(const double time);
+      assemble_dg_matrix(const double time, const bool compute_cfl);
       /** @} */
 
 
