@@ -105,7 +105,12 @@ subsection VFP
     # The time stepping method.
     set Method         = CN
 
-    # Time step for the simulation in dimensionless units.
+    # Courant number/CFL number to infer time step from CFL condition.
+    # Set to zero to use 'Time step size'.
+    set Courant number = 0
+
+    # Maximum time step for the simulation in dimensionless units.
+    # Set to zero to infer time step from CFL condition.
     set Time step size = 1.0
 
     # End time for the simulation in dimensionless units.

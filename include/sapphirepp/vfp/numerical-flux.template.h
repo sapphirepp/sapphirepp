@@ -402,6 +402,128 @@ sapphirepp::VFP::NumericalFlux<dim, has_momentum, logarithmic_p>::
 template <unsigned int dim, bool has_momentum, bool logarithmic_p>
 void
 sapphirepp::VFP::NumericalFlux<dim, has_momentum, logarithmic_p>::
+  compute_max_eigenvalues(const std::vector<dealii::Point<dim>> &q_points,
+                          std::vector<double> &max_eigenvalues_x,
+                          std::vector<double> &max_eigenvalues_p)
+{
+  AssertDimension(q_points.size(), max_eigenvalues_x.size());
+  AssertDimension(q_points.size(), max_eigenvalues_p.size());
+
+  if constexpr ((vfp_flags & VFPFlags::spatial_advection) != VFPFlags::none)
+    {
+      // Background velocity field
+      // Get the value of the velocity field at every quadrature point
+      std::vector<dealii::Vector<double>> velocities(q_points.size(),
+                                                     dealii::Vector<double>(3));
+      background_velocity_field.vector_value_list(q_points, velocities);
+
+      // Particle
+      std::vector<double> particle_velocities(q_points.size());
+      if constexpr (has_momentum)
+        {
+          // if distribution functions depends on p, the particle velocity
+          // depends on the position in the phase space and needs to be computed
+          particle_velocity_func.value_list(q_points, particle_velocities);
+        }
+      else
+        {
+          std::ranges::fill(particle_velocities, velocity);
+        }
+
+      for (unsigned int q_index = 0; q_index < q_points.size(); ++q_index)
+        {
+          const double velocity_norm = velocities[q_index].l2_norm();
+
+          // eigenvalues_advection_matrices are in ascending order,
+          // see LAPACK.dsyevr()
+          // https://www.netlib.org/lapack/explore-html/d1/d56/group__heevr_gaa334ac0c11113576db0fc37b7565e8b5.html#gaa334ac0c11113576db0fc37b7565e8b5
+          const double min_eigenvalue = eigenvalues_advection_matrices[0];
+          const double max_eigenvalue =
+            eigenvalues_advection_matrices[matrix_size - 1];
+          const double max_eigenvalue_advection_matrices =
+            std::max(std::abs(min_eigenvalue), std::abs(max_eigenvalue));
+
+          /** @todo Precompute max eigenvalue */
+          max_eigenvalues_x[q_index] =
+            particle_velocities[q_index] * max_eigenvalue_advection_matrices +
+            velocity_norm;
+        }
+    }
+
+  if constexpr (has_momentum)
+    {
+      // Eigenvalues in the p direction
+      // NOTE: If momentum terms are included, then the last component of
+      // normals, points etc. are the ones corresponding to the momentum
+      // direction
+      std::vector<dealii::Vector<double>> material_derivative_vel(
+        q_points.size(), dealii::Vector<double>(3));
+      background_velocity_field.material_derivative_list(
+        q_points, material_derivative_vel);
+
+      std::vector<dealii::FullMatrix<double>> jacobians_vel(
+        q_points.size(), dealii::FullMatrix<double>(3));
+      background_velocity_field.jacobian_list(q_points, jacobians_vel);
+
+      std::vector<double> particle_gammas(q_points.size());
+      particle_gamma_func.value_list(q_points, particle_gammas);
+
+      std::vector<dealii::Vector<double>> magnetic_field_vec(
+        q_points.size(), dealii::Vector<double>(3));
+      magnetic_field.vector_value_list(q_points, magnetic_field_vec);
+
+      for (unsigned int q_index = 0; q_index < q_points.size(); ++q_index)
+        {
+          // compute the matrix sum at the point q at time t. Overwrites the
+          // member variable matrix_sum
+          compute_matrix_sum(1.,                         // n_p
+                             q_points[q_index][dim - 1], // momentum
+                             particle_gammas[q_index],
+                             material_derivative_vel[q_index],
+                             jacobians_vel[q_index],
+                             magnetic_field_vec[q_index]);
+
+          dealii::syevr(&dealii::LAPACKSupport::N, // compute eigenvalues only
+                        &dealii::LAPACKSupport::A, // compute all eigenvalues
+                        uplo,
+                        &matrix_size_blas,
+                        matrix_sum.data(),
+                        &matrix_size_blas,
+                        &double_dummy,
+                        &double_dummy,
+                        int_dummy,
+                        int_dummy,
+                        &abstol,
+                        &num_eigenvalues,
+                        eigenvalues.data(),
+                        eigenvectors.data(),
+                        &matrix_size_blas,
+                        isuppz.data(),
+                        work.data(),
+                        &lwork,
+                        iwork.data(),
+                        &liwork,
+                        &info);
+          Assert(info >= 0, dealii::ExcInternalError());
+          if (info != 0)
+            std::cerr /** @todo Better error handling */
+              << "The computation of the eigenvalues and eigenvectors for the "
+                 "flux in p direction failed: LAPACK error in syevr"
+              << std::endl;
+
+          const double min_eigenvalue = eigenvalues[0];
+          const double max_eigenvalue = eigenvalues[matrix_size - 1];
+          max_eigenvalues_p[q_index] =
+            std::max(std::abs(min_eigenvalue), std::abs(max_eigenvalue));
+        }
+    }
+}
+
+
+
+template <unsigned int dim, bool has_momentum, bool logarithmic_p>
+void
+sapphirepp::VFP::NumericalFlux<dim, has_momentum, logarithmic_p>::
   prepare_work_arrays_for_lapack()
 {
   // Preparations for the eigenvalue and eigenvector computations

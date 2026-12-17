@@ -39,6 +39,7 @@ subsection VFP
   subsection Time stepping
    set Final time     = 1.33333333333e-5
    set Method         = ERK4
+   # dt_cfl = 5.45160e-09
    set Time step size = 0.666666666665e-8
   end
   subsection Numerical parameters

@@ -7,7 +7,7 @@ subsection Output
   set Simulation identifier        = inflow-bc-timedependent
   set Base file name               = solution
   set Format                       = vtu
-  set Output frequency             = 100
+  set Output time step             = 0.1
 end
 subsection VFP
   subsection Expansion
@@ -30,6 +30,7 @@ subsection VFP
   subsection Time stepping
     set Final time     = 10
     set Method         = ERK4
+    # dt_cfl = 0.00141807
     set Time step size = 0.001
     # set Time step size = 0.02
   end

@@ -220,7 +220,7 @@ main(int argc, char *argv[])
           /** [Time step] */
           const double max_time_step =
             std::min(vfp_parameters.final_time - vfp_solver.get_current_time(),
-                     vfp_parameters.time_step);
+                     vfp_parameters.max_time_step);
           vfp_solver.do_time_step(max_time_step);
         }
       /** [Time step] */

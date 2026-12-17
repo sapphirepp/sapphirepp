@@ -186,6 +186,8 @@ namespace sapinternal
       std::vector<types::global_dof_index> local_dof_indices;
       std::vector<types::global_dof_index> local_dof_indices_neighbor;
       std::vector<CopyDataFace>            face_data;
+      double                               min_dt_cs;
+      double                               min_dt_p;
 
       template <typename Iterator>
       void
@@ -196,6 +198,9 @@ namespace sapinternal
 
         local_dof_indices.resize(dofs_per_cell);
         cell->get_dof_indices(local_dof_indices);
+
+        min_dt_cs = std::numeric_limits<double>::max();
+        min_dt_p  = std::numeric_limits<double>::max();
       }
     };
   } // namespace VFPSolverImplementation
@@ -223,6 +228,9 @@ sapphirepp::VFP::VFPSolver<dim>::VFPSolver(
   , quadrature_face(fe.tensor_degree() + 1)
   , current_time{0.}
   , current_time_step_number{0}
+  , global_dt_cfl{std::numeric_limits<double>::max()}
+  , global_dt_cfl_cs{std::numeric_limits<double>::max()}
+  , global_dt_cfl_p{std::numeric_limits<double>::max()}
   , probe_location(vfp_parameters, output_parameters, pde_system.lms_indices)
   , scaling_spectral_index{3.}
   , reflective_bc_signature{{std::vector<double>(pde_system.system_size),
@@ -340,7 +348,8 @@ sapphirepp::VFP::VFPSolver<dim>::setup()
     }
 
   // Assemble the dg matrix for t = 0
-  assemble_dg_matrix(0);
+  assemble_dg_matrix(0,
+                     (VFPFlags::time_evolution & vfp_flags) != VFPFlags::none);
   // Source term at t = 0;
   if constexpr ((vfp_flags & VFPFlags::source) != VFPFlags::none)
     {
@@ -453,7 +462,7 @@ sapphirepp::VFP::VFPSolver<dim>::run(const bool resume)
 
           const double max_time_step =
             std::min(vfp_parameters.final_time - current_time,
-                     vfp_parameters.time_step);
+                     vfp_parameters.max_time_step);
           do_time_step(max_time_step);
           save_next_checkpoint = true;
         }
@@ -812,7 +821,8 @@ sapphirepp::VFP::VFPSolver<dim>::project(
 
 template <unsigned int dim>
 void
-sapphirepp::VFP::VFPSolver<dim>::assemble_dg_matrix(const double time)
+sapphirepp::VFP::VFPSolver<dim>::assemble_dg_matrix(const double time,
+                                                    const bool   compute_cfl_in)
 {
   TimerOutput::Scope timer_section(timer, "VFP - DG matrix");
   /*
@@ -850,6 +860,15 @@ sapphirepp::VFP::VFPSolver<dim>::assemble_dg_matrix(const double time)
   ParticleVelocity<dim_ps, logarithmic_p> particle_velocity(
     vfp_parameters.mass);
   ParticleGamma<dim_ps, logarithmic_p> particle_gamma(vfp_parameters.mass);
+
+  const bool compute_cfl =
+    compute_cfl_in && (vfp_parameters.courant_number > 0.);
+  if (compute_cfl)
+    {
+      global_dt_cfl    = std::numeric_limits<double>::max();
+      global_dt_cfl_cs = std::numeric_limits<double>::max();
+      global_dt_cfl_p  = std::numeric_limits<double>::max();
+    }
 
   // I do not no the meaning of the following "const" specifier
   const auto cell_worker = [&](const Iterator      &cell,
@@ -896,6 +915,37 @@ sapphirepp::VFP::VFPSolver<dim>::assemble_dg_matrix(const double time)
 
     std::vector<double> particle_gammas(q_points.size());
     particle_gamma.value_list(q_points, particle_gammas);
+
+    if (compute_cfl)
+      {
+        // Maximum eigenvalues
+        /** @todo Maybe absorb into ScratchData */
+        std::vector<double> max_eigenvalues_x(q_points.size(), 0.);
+        std::vector<double> max_eigenvalues_p(q_points.size(), 0.);
+        numerical_flux.compute_max_eigenvalues(q_points,
+                                               max_eigenvalues_x,
+                                               max_eigenvalues_p);
+        if constexpr (dim_cs > 0)
+          {
+            const double max_eigenvalue_x =
+              *std::ranges::max_element(max_eigenvalues_x.begin(),
+                                        max_eigenvalues_x.end());
+            double dx = std::numeric_limits<double>::max();
+            for (unsigned int d = 0; d < dim_cs; ++d)
+              dx = std::min(dx, cell->extent_in_direction(d));
+            copy_data.min_dt_cs = vfp_parameters.courant_number * dx /
+                                  ((2. * fe.degree + 1.) * max_eigenvalue_x);
+          }
+        if constexpr (momentum)
+          {
+            const double max_eigenvalue_p =
+              *std::ranges::max_element(max_eigenvalues_p.begin(),
+                                        max_eigenvalues_p.end());
+            const double dp    = cell->extent_in_direction(dim_ps - 1);
+            copy_data.min_dt_p = vfp_parameters.courant_number * dp /
+                                 ((2. * fe.degree + 1.) * max_eigenvalue_p);
+          }
+      }
 
     // Dimensionless prefactor used for the radiation reaction term
     const double radiation_reaction_coeff =
@@ -2287,6 +2337,11 @@ sapphirepp::VFP::VFPSolver<dim>::assemble_dg_matrix(const double time)
                             cdf.cell_dg_matrix_22(i, j));
             }
       }
+    if (compute_cfl)
+      {
+        global_dt_cfl_cs = std::min(global_dt_cfl_cs, c.min_dt_cs);
+        global_dt_cfl_p  = std::min(global_dt_cfl_p, c.min_dt_p);
+      }
   };
 
   ScratchData<dim_ps> scratch_data(mapping, fe, quadrature, quadrature_face);
@@ -2307,6 +2362,18 @@ sapphirepp::VFP::VFPSolver<dim>::assemble_dg_matrix(const double time)
                         face_worker);
   dg_matrix.compress(VectorOperation::add);
   locally_owned_current_bc.compress(VectorOperation::add);
+  if (compute_cfl)
+    {
+      global_dt_cfl_cs =
+        Utilities::MPI::min(global_dt_cfl_cs, mpi_communicator);
+      global_dt_cfl_p = Utilities::MPI::min(global_dt_cfl_p, mpi_communicator);
+      global_dt_cfl   = std::min(global_dt_cfl_cs, global_dt_cfl_p);
+      saplog << "Maximum CFL time step: " << global_dt_cfl
+             << " (dt_cfl_cs=" << global_dt_cfl_cs
+             << ", dt_cfl_p=" << global_dt_cfl_p << ")" << std::endl;
+      Assert(global_dt_cfl > 0,
+             ExcMessage("The time step must be greater than 0."));
+    }
   saplog << "The DG matrix was assembled." << std::endl;
 }
 
@@ -2357,50 +2424,54 @@ sapphirepp::VFP::VFPSolver<dim>::steady_state_solve()
 template <unsigned int dim>
 double
 sapphirepp::VFP::VFPSolver<dim>::theta_method(const double time,
-                                              const double time_step)
+                                              const double max_time_step)
 {
   LogStream::Prefix prefix("ThetaMethod", saplog);
-  AssertThrow(time_step > vfp_parameters.min_time_step,
+  const double      theta          = vfp_parameters.theta;
+  const double      time_step_size = std::min(global_dt_cfl, max_time_step);
+  saplog << "Perform theta_method time step with theta=" << theta
+         << " and dt=" << time_step_size << std::endl;
+  AssertThrow(time_step_size > vfp_parameters.min_time_step,
               ExcMessage(
-                "The time_step=" + Utilities::to_string(time_step) +
+                "The time_step_size=" + Utilities::to_string(time_step_size) +
                 " is smaller than the minimum time step, " + "min_time_step=" +
                 Utilities::to_string(vfp_parameters.min_time_step) + "."));
   // Equation: (mass_matrix + time_step * theta * dg_matrix(time +
   // time_step)) f(time + time_step) = (mass_matrix - time_step * (1 -
   // theta) * dg_matrix(time) ) f(time) + time_step * theta * s(time +
   // time_step) + time_step * (1 - theta) * s(time)
-  const double theta = vfp_parameters.theta;
 
   locally_owned_previous_solution = locally_relevant_current_solution;
 
   mass_matrix.vmult(system_rhs, locally_owned_previous_solution);
   PETScWrappers::MPI::Vector tmp(locally_owned_dofs, mpi_communicator);
   dg_matrix.vmult(tmp, locally_owned_previous_solution);
-  system_rhs.add(-time_step * (1 - theta), tmp);
+  system_rhs.add(-time_step_size * (1 - theta), tmp);
   // Source term
   if constexpr ((vfp_flags & VFPFlags::source) != VFPFlags::none)
     {
       if constexpr ((vfp_flags & VFPFlags::time_independent_source) ==
                     VFPFlags::none) // time dependent source
         {
-          system_rhs.add((1 - theta) * time_step, locally_owned_current_source);
+          system_rhs.add((1 - theta) * time_step_size,
+                         locally_owned_current_source);
           // Update the source term
           TimerOutput::Scope timer_source(timer, "VFP - Source");
-          source_function.set_time(time + time_step);
+          source_function.set_time(time + time_step_size);
           VectorTools::create_right_hand_side(mapping,
                                               dof_handler,
                                               quadrature,
                                               source_function,
                                               locally_owned_current_source);
-          system_rhs.add(theta * time_step, locally_owned_current_source);
+          system_rhs.add(theta * time_step_size, locally_owned_current_source);
         }
       else
         {
-          system_rhs.add(time_step, locally_owned_current_source);
+          system_rhs.add(time_step_size, locally_owned_current_source);
         }
     }
   // Boundary term at current time step
-  system_rhs.add((1 - theta) * time_step, locally_owned_current_bc);
+  system_rhs.add((1 - theta) * time_step_size, locally_owned_current_bc);
 
   // Update DG matrix
   // Since the the dg_matrix depends on the velocity field (and/or the
@@ -2413,14 +2484,14 @@ sapphirepp::VFP::VFPSolver<dim>::theta_method(const double time,
       // the non-homogeneous boundary term is updated and, thus, must be nulled
       locally_owned_current_bc = 0;
       dg_matrix                = 0;
-      assemble_dg_matrix(time + time_step);
+      assemble_dg_matrix(time + time_step_size, true);
     }
 
   // Boundary term at next time step
-  system_rhs.add(theta * time_step, locally_owned_current_bc);
+  system_rhs.add(theta * time_step_size, locally_owned_current_bc);
 
   system_matrix.copy_from(mass_matrix);
-  system_matrix.add(time_step * theta, dg_matrix);
+  system_matrix.add(time_step_size * theta, dg_matrix);
 
   SolverControl              solver_control(vfp_parameters.solver_max_iter,
                                vfp_parameters.solver_tolerance *
@@ -2452,20 +2523,23 @@ sapphirepp::VFP::VFPSolver<dim>::theta_method(const double time,
   saplog << "Solver converged in " << solver_control.last_step()
          << " iterations." << std::endl;
 
-  return time_step;
+  return time_step_size;
 }
 
 
 
 template <unsigned int dim>
 double
-sapphirepp::VFP::VFPSolver<dim>::explicit_runge_kutta(const double time,
-                                                      const double time_step)
+sapphirepp::VFP::VFPSolver<dim>::explicit_runge_kutta(
+  const double time,
+  const double max_time_step)
 {
   LogStream::Prefix prefix("ERK", saplog);
-  AssertThrow(time_step > vfp_parameters.min_time_step,
+  const double      time_step_size = std::min(global_dt_cfl, max_time_step);
+  saplog << "Perform ERK time step with dt=" << time_step_size << std::endl;
+  AssertThrow(time_step_size > vfp_parameters.min_time_step,
               ExcMessage(
-                "The time_step=" + Utilities::to_string(time_step) +
+                "The time_step_size=" + Utilities::to_string(time_step_size) +
                 " is smaller than the minimum time step, " + "min_time_step=" +
                 Utilities::to_string(vfp_parameters.min_time_step) + "."));
   // ERK 4
@@ -2512,7 +2586,7 @@ sapphirepp::VFP::VFPSolver<dim>::explicit_runge_kutta(const double time,
   saplog << "Stage s: " << 0 << "	Solver converged in "
          << solver_control.last_step() << " iterations." << std::endl;
   k_0 *= -1.;
-  locally_owned_current_solution.add(b[0] * time_step, k_0);
+  locally_owned_current_solution.add(b[0] * time_step_size, k_0);
 
   // k_1
   PETScWrappers::MPI::Vector k_1(locally_owned_dofs, mpi_communicator);
@@ -2523,9 +2597,9 @@ sapphirepp::VFP::VFPSolver<dim>::explicit_runge_kutta(const double time,
     {
       dg_matrix                = 0;
       locally_owned_current_bc = 0;
-      assemble_dg_matrix(time + c[1] * time_step);
+      assemble_dg_matrix(time + c[1] * time_step_size, false);
     }
-  temp.add(1., locally_owned_previous_solution, a[0] * time_step, k_0);
+  temp.add(1., locally_owned_previous_solution, a[0] * time_step_size, k_0);
   dg_matrix.vmult(system_rhs, temp);
   if constexpr ((vfp_flags & VFPFlags::source) != VFPFlags::none)
     {
@@ -2533,7 +2607,7 @@ sapphirepp::VFP::VFPSolver<dim>::explicit_runge_kutta(const double time,
                     VFPFlags::none) // time dependent source
         {
           TimerOutput::Scope timer_source(timer, "VFP - Source");
-          source_function.set_time(time + c[1] * time_step);
+          source_function.set_time(time + c[1] * time_step_size);
           VectorTools::create_right_hand_side(mapping,
                                               dof_handler,
                                               quadrature,
@@ -2556,14 +2630,14 @@ sapphirepp::VFP::VFPSolver<dim>::explicit_runge_kutta(const double time,
   saplog << "	Stage s: " << 1 << "	Solver converged in "
          << solver_control.last_step() << " iterations." << std::endl;
   k_1 *= -1.;
-  locally_owned_current_solution.add(b[1] * time_step, k_1);
+  locally_owned_current_solution.add(b[1] * time_step_size, k_1);
   temp = 0;
 
   // k_2
   PETScWrappers::MPI::Vector k_2(locally_owned_dofs, mpi_communicator);
   // NOTE: For k_2 it is not necessary to reassemble the dg_matrix,
   // since c[1] = c[2]
-  temp.add(1., locally_owned_previous_solution, a[1] * time_step, k_1);
+  temp.add(1., locally_owned_previous_solution, a[1] * time_step_size, k_1);
   dg_matrix.vmult(system_rhs, temp);
   if constexpr ((vfp_flags & VFPFlags::source) != VFPFlags::none)
     {
@@ -2571,7 +2645,7 @@ sapphirepp::VFP::VFPSolver<dim>::explicit_runge_kutta(const double time,
                     VFPFlags::none) // time dependent source
         {
           TimerOutput::Scope timer_source(timer, "VFP - Source");
-          source_function.set_time(time + c[2] * time_step);
+          source_function.set_time(time + c[2] * time_step_size);
           VectorTools::create_right_hand_side(mapping,
                                               dof_handler,
                                               quadrature,
@@ -2594,7 +2668,7 @@ sapphirepp::VFP::VFPSolver<dim>::explicit_runge_kutta(const double time,
   saplog << "	Stage s: " << 2 << "	Solver converged in "
          << solver_control.last_step() << " iterations." << std::endl;
   k_2 *= -1.;
-  locally_owned_current_solution.add(b[2] * time_step, k_2);
+  locally_owned_current_solution.add(b[2] * time_step_size, k_2);
   temp = 0;
 
   // k_3
@@ -2606,9 +2680,9 @@ sapphirepp::VFP::VFPSolver<dim>::explicit_runge_kutta(const double time,
     {
       dg_matrix                = 0;
       locally_owned_current_bc = 0;
-      assemble_dg_matrix(time + c[3] * time_step);
+      assemble_dg_matrix(time + c[3] * time_step_size, true);
     }
-  temp.add(1., locally_owned_previous_solution, a[2] * time_step, k_2);
+  temp.add(1., locally_owned_previous_solution, a[2] * time_step_size, k_2);
   dg_matrix.vmult(system_rhs, temp);
   if constexpr ((vfp_flags & VFPFlags::source) != VFPFlags::none)
     {
@@ -2616,7 +2690,7 @@ sapphirepp::VFP::VFPSolver<dim>::explicit_runge_kutta(const double time,
                     VFPFlags::none) // time dependent source
         {
           TimerOutput::Scope timer_source(timer, "VFP - Source");
-          source_function.set_time(time + c[3] * time_step);
+          source_function.set_time(time + c[3] * time_step_size);
           VectorTools::create_right_hand_side(mapping,
                                               dof_handler,
                                               quadrature,
@@ -2639,12 +2713,12 @@ sapphirepp::VFP::VFPSolver<dim>::explicit_runge_kutta(const double time,
   saplog << "	Stage s: " << 3 << "	Solver converged in "
          << solver_control.last_step() << " iterations." << std::endl;
   k_3 *= -1.;
-  locally_owned_current_solution.add(b[3] * time_step, k_3);
+  locally_owned_current_solution.add(b[3] * time_step_size, k_3);
   temp = 0;
 
   locally_relevant_current_solution = locally_owned_current_solution;
 
-  return time_step;
+  return time_step_size;
 }
 
 
@@ -2653,9 +2727,11 @@ template <unsigned int dim>
 double
 sapphirepp::VFP::VFPSolver<dim>::low_storage_explicit_runge_kutta(
   const double time,
-  const double time_step)
+  const double max_time_step)
 {
   LogStream::Prefix prefix("LSERK", saplog);
+  double            time_step_size = max_time_step; // Updated in stage s=0
+
   // \df(t)/dt = - mass_matrix_inv * (dg_matrix(t) * f(t) - s(t))
   // see Hesthaven p.64
   Vector<double> a({0.,
@@ -2700,7 +2776,19 @@ sapphirepp::VFP::VFPSolver<dim>::low_storage_explicit_runge_kutta(
       // dependent
       if constexpr ((vfp_flags & VFPFlags::time_independent_fields) ==
                     VFPFlags::none) // time dependent fields
-        assemble_dg_matrix(time + c[s] * time_step);
+        assemble_dg_matrix(time + c[s] * time_step_size, s == 0);
+      if (s == 0)
+        {
+          time_step_size = std::min(global_dt_cfl, time_step_size);
+          saplog << "Perform LSERK time step with dt=" << time_step_size
+                 << std::endl;
+          AssertThrow(
+            time_step_size > vfp_parameters.min_time_step,
+            ExcMessage(
+              "The time_step_size=" + Utilities::to_string(time_step_size) +
+              " is smaller than the minimum time step, " + "min_time_step=" +
+              Utilities::to_string(vfp_parameters.min_time_step) + "."));
+        }
 
       dg_matrix.vmult(system_rhs, locally_owned_previous_solution);
       // non-homogeneous boundary
@@ -2719,7 +2807,7 @@ sapphirepp::VFP::VFPSolver<dim>::low_storage_explicit_runge_kutta(
                         VFPFlags::none) // time dependent source
             {
               TimerOutput::Scope timer_source(timer, "VFP - Source");
-              source_function.set_time(time + c[s] * time_step);
+              source_function.set_time(time + c[s] * time_step_size);
               VectorTools::create_right_hand_side(mapping,
                                                   dof_handler,
                                                   quadrature,
@@ -2742,7 +2830,7 @@ sapphirepp::VFP::VFPSolver<dim>::low_storage_explicit_runge_kutta(
       saplog << "	Stage s: " << s << "	Solver converged in "
              << solver_control.last_step() << " iterations." << std::endl;
 
-      k.sadd(a[s], -time_step, temp);
+      k.sadd(a[s], -time_step_size, temp);
 
       locally_owned_previous_solution.add(b[s], k);
     }
@@ -2750,7 +2838,7 @@ sapphirepp::VFP::VFPSolver<dim>::low_storage_explicit_runge_kutta(
   // constraints.distribute(locally_relevant_current_solution);
   locally_relevant_current_solution = locally_owned_previous_solution;
 
-  return time_step;
+  return time_step_size;
 }
 
 
@@ -2919,7 +3007,8 @@ sapphirepp::VFP::VFPSolver<dim>::restart()
     }
 
   // Assemble the dg matrix for t = current_time
-  assemble_dg_matrix(current_time);
+  assemble_dg_matrix(current_time,
+                     (VFPFlags::time_evolution & vfp_flags) != VFPFlags::none);
   // Source term at t = current_time;
   if constexpr ((vfp_flags & VFPFlags::source) != VFPFlags::none)
     {

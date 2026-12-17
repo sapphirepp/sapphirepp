@@ -169,10 +169,19 @@ sapphirepp::VFP::VFPParameters<dim>::declare_parameters(ParameterHandler &prm)
                       "CN",
                       Patterns::Selection("FE|BE|CN|ERK4|LSERK4"),
                       "The time stepping method.");
+    prm.add_parameter("Courant number",
+                      courant_number,
+                      "Courant number/CFL number "
+                      "to infer time step from CFL condition.\n"
+                      "Set to zero to use 'Time step size'.",
+                      Patterns::Double(0));
+    /** @todo Rename parameter to Maximum time step */
     prm.declare_entry("Time step size",
                       "1.0",
                       Patterns::Double(0),
-                      "Time step for the simulation in dimensionless units.");
+                      "Maximum time step for the simulation "
+                      "in dimensionless units.\n"
+                      "Set to zero to infer time step from CFL condition.");
     prm.declare_entry("Final time",
                       "200",
                       Patterns::Double(0),
@@ -430,7 +439,15 @@ sapphirepp::VFP::VFPParameters<dim>::parse_parameters(ParameterHandler &prm)
     else
       Assert(false, ExcNotImplemented());
 
-    time_step  = prm.get_double("Time step size");
+    max_time_step = prm.get_double("Time step size");
+    if (max_time_step == 0.)
+      max_time_step = std::numeric_limits<double>::max();
+    if ((max_time_step == std::numeric_limits<double>::max()) &&
+        (courant_number == 0.))
+      saplog.print_warning(
+        "Neither 'Time step size' nor 'Courant number' is set. "
+        "The time step will only be limited by the 'Final time'.");
+
     final_time = prm.get_double("Final time");
   } // Time stepping
   prm.leave_subsection();

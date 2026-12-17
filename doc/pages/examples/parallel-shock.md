@@ -142,6 +142,7 @@ Key parameters are:
 | Grid type             | `VFP:Mesh`            | Specifies the grid type (e.g., `Shock grid/Hypercube/File`).   |
 | Final time            | `VFP:Time stepping`   | Sets the final time of the simulation.                         |
 | Time step size        | `VFP:Time stepping`   | Determines the time step size of the simulation.               |
+| Courant number        | `VFP:Time stepping`   | Determine the time step size from the CFL condition.           |
 | Method                | `VFP:Time stepping`   | Defines the time stepping method (e.g., `CN/ERK4/...`).        |
 
 A comprehensive and descriptive sample parameter file, `template-parameter.prm`,
@@ -170,6 +171,7 @@ subsection VFP
     set Method         = CN
     set Final time     = 200
     set Time step size = 1.0
+    set Courant number = 0  # Disable CFL check for implicit method
   end
 end
 ```

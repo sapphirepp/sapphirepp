@@ -32,6 +32,7 @@ subsection VFP
   subsection Time stepping
     set Final time     = 20.
     set Method         = FE
+    # dt_cfl = 0.714286
     set Time step size = 0.01
   end
   subsection TransportOnly

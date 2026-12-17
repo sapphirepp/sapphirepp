@@ -126,6 +126,22 @@ namespace sapphirepp
 
 
       /**
+       * @brief Computes the maximum eigenvalues at the quadrature points.
+       *
+       * @param q_points Quadrature points
+       * @param max_eigenvalues_x Return maximum eigenvalues in x direction
+       *                          at the quadrature points
+       * @param max_eigenvalues_p Return maximum eigenvalues in p direction
+       *                          at the quadrature points
+       */
+      void
+      compute_max_eigenvalues(const std::vector<dealii::Point<dim>> &q_points,
+                              std::vector<double> &max_eigenvalues_x,
+                              std::vector<double> &max_eigenvalues_p);
+
+
+
+      /**
        * @brief Test the upwind flux computation for random input.
        */
       void
