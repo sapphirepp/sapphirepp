@@ -186,7 +186,8 @@ namespace sapinternal
       std::vector<types::global_dof_index> local_dof_indices;
       std::vector<types::global_dof_index> local_dof_indices_neighbor;
       std::vector<CopyDataFace>            face_data;
-      double                               min_dt;
+      double                               min_dt_cs;
+      double                               min_dt_p;
 
       template <typename Iterator>
       void
@@ -198,7 +199,8 @@ namespace sapinternal
         local_dof_indices.resize(dofs_per_cell);
         cell->get_dof_indices(local_dof_indices);
 
-        min_dt = std::numeric_limits<double>::max();
+        min_dt_cs = std::numeric_limits<double>::max();
+        min_dt_p  = std::numeric_limits<double>::max();
       }
     };
   } // namespace VFPSolverImplementation
@@ -227,6 +229,8 @@ sapphirepp::VFP::VFPSolver<dim>::VFPSolver(
   , current_time{0.}
   , current_time_step_number{0}
   , global_dt_cfl{std::numeric_limits<double>::max()}
+  , global_dt_cfl_cs{std::numeric_limits<double>::max()}
+  , global_dt_cfl_p{std::numeric_limits<double>::max()}
   , probe_location(vfp_parameters, output_parameters, pde_system.lms_indices)
   , scaling_spectral_index{3.}
   , reflective_bc_signature{{std::vector<double>(pde_system.system_size),
@@ -860,7 +864,11 @@ sapphirepp::VFP::VFPSolver<dim>::assemble_dg_matrix(const double time,
   const bool compute_cfl =
     compute_cfl_in && (vfp_parameters.courant_number > 0.);
   if (compute_cfl)
-    global_dt_cfl = std::numeric_limits<double>::max();
+    {
+      global_dt_cfl    = std::numeric_limits<double>::max();
+      global_dt_cfl_cs = std::numeric_limits<double>::max();
+      global_dt_cfl_p  = std::numeric_limits<double>::max();
+    }
 
   // I do not no the meaning of the following "const" specifier
   const auto cell_worker = [&](const Iterator      &cell,
@@ -917,30 +925,25 @@ sapphirepp::VFP::VFPSolver<dim>::assemble_dg_matrix(const double time,
         numerical_flux.compute_max_eigenvalues(q_points,
                                                max_eigenvalues_x,
                                                max_eigenvalues_p);
-        const double max_eigenvalue_x =
-          *std::ranges::max_element(max_eigenvalues_x.begin(),
-                                    max_eigenvalues_x.end());
-        const double max_eigenvalue_p =
-          *std::ranges::max_element(max_eigenvalues_p.begin(),
-                                    max_eigenvalues_p.end());
-        if constexpr ((vfp_flags & VFPFlags::spatial_advection) !=
-                      VFPFlags::none)
+        if constexpr (dim_cs > 0)
           {
+            const double max_eigenvalue_x =
+              *std::ranges::max_element(max_eigenvalues_x.begin(),
+                                        max_eigenvalues_x.end());
             double dx = std::numeric_limits<double>::max();
             for (unsigned int d = 0; d < dim_cs; ++d)
               dx = std::min(dx, cell->extent_in_direction(d));
-            copy_data.min_dt =
-              std::min(copy_data.min_dt,
-                       vfp_parameters.courant_number * dx /
-                         ((2. * fe.degree + 1.) * max_eigenvalue_x));
+            copy_data.min_dt_cs = vfp_parameters.courant_number * dx /
+                                  ((2. * fe.degree + 1.) * max_eigenvalue_x);
           }
         if constexpr (momentum)
           {
-            const double dp = cell->extent_in_direction(dim_ps - 1);
-            copy_data.min_dt =
-              std::min(copy_data.min_dt,
-                       vfp_parameters.courant_number * dp /
-                         ((2. * fe.degree + 1.) * max_eigenvalue_p));
+            const double max_eigenvalue_p =
+              *std::ranges::max_element(max_eigenvalues_p.begin(),
+                                        max_eigenvalues_p.end());
+            const double dp    = cell->extent_in_direction(dim_ps - 1);
+            copy_data.min_dt_p = vfp_parameters.courant_number * dp /
+                                 ((2. * fe.degree + 1.) * max_eigenvalue_p);
           }
       }
 
@@ -2335,7 +2338,10 @@ sapphirepp::VFP::VFPSolver<dim>::assemble_dg_matrix(const double time,
             }
       }
     if (compute_cfl)
-      global_dt_cfl = std::min(global_dt_cfl, c.min_dt);
+      {
+        global_dt_cfl_cs = std::min(global_dt_cfl_cs, c.min_dt_cs);
+        global_dt_cfl_p  = std::min(global_dt_cfl_p, c.min_dt_p);
+      }
   };
 
   ScratchData<dim_ps> scratch_data(mapping, fe, quadrature, quadrature_face);
@@ -2358,8 +2364,13 @@ sapphirepp::VFP::VFPSolver<dim>::assemble_dg_matrix(const double time,
   locally_owned_current_bc.compress(VectorOperation::add);
   if (compute_cfl)
     {
-      global_dt_cfl = Utilities::MPI::min(global_dt_cfl, mpi_communicator);
-      saplog << "Maximum CFL time step: " << global_dt_cfl << std::endl;
+      global_dt_cfl_cs =
+        Utilities::MPI::min(global_dt_cfl_cs, mpi_communicator);
+      global_dt_cfl_p = Utilities::MPI::min(global_dt_cfl_p, mpi_communicator);
+      global_dt_cfl   = std::min(global_dt_cfl_cs, global_dt_cfl_p);
+      saplog << "Maximum CFL time step: " << global_dt_cfl
+             << " (dt_cfl_cs=" << global_dt_cfl_cs
+             << ", dt_cfl_p=" << global_dt_cfl_p << ")" << std::endl;
       Assert(global_dt_cfl > 0,
              ExcMessage("The time step must be greater than 0."));
     }
