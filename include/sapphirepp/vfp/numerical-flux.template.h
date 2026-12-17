@@ -411,7 +411,6 @@ sapphirepp::VFP::NumericalFlux<dim, has_momentum, logarithmic_p>::
 
   if constexpr ((vfp_flags & VFPFlags::spatial_advection) != VFPFlags::none)
     {
-      // TODO: Function is not checked and tested - to be reviewed by Nils
       // Background velocity field
       // Get the value of the velocity field at every quadrature point
       std::vector<dealii::Vector<double>> velocities(q_points.size(),
@@ -453,7 +452,6 @@ sapphirepp::VFP::NumericalFlux<dim, has_momentum, logarithmic_p>::
 
   if constexpr (has_momentum)
     {
-      // TODO: Function is not checked and tested - to be reviewed by Nils
       // Eigenvalues in the p direction
       // NOTE: If momentum terms are included, then the last component of
       // normals, points etc. are the ones corresponding to the momentum
